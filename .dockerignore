@@ -1,0 +1,12 @@
+# Only sources go into the image build: no build output, caches, IDE files or history.
+**/build/
+.gradle/
+**/.gradle/
+.git/
+.github/
+.idea/
+*.iml
+.vscode/
+deploy/
+docs/
+.env
