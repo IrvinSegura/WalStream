@@ -1,26 +1,175 @@
+<div align="center">
+
 # WalStream
 
-Change data capture para PostgreSQL. WalStream se conecta a PostgreSQL como una réplica lógica,
-lee el **write-ahead log** (WAL) mediante el plugin integrado `pgoutput` y convierte cada
-`INSERT`, `UPDATE`, `DELETE` y `TRUNCATE` en un evento, sin polling, triggers ni escrituras
-dobles.
+**Change data capture para PostgreSQL: lee el write-ahead log como una réplica lógica y convierte cada `INSERT`,
+`UPDATE`, `DELETE` y `TRUNCATE` en un evento, sin polling, triggers ni escrituras dobles.**
 
-> Estado: completo. WalStream crea y valida el slot y la
-> publicación, decodifica a mano cada mensaje de `pgoutput`, agrupa los cambios de cada
-> transacción en eventos con IDs deterministas y valores tipados, y los entrega al menos una vez:
-> una posición solo se confirma a PostgreSQL
-> cuando todos los sinks la tienen, así que matar el proceso nunca pierde un cambio. Los eventos
-> pueden ir a stdout, a un archivo JSON Lines, a un webhook firmado con HMAC, a Redis Streams, a
-> Kafka o a una tabla de PostgreSQL, en la que cada cambio queda exactamente una vez,
-> con reintentos con backoff, dead letter queue y entrega en paralelo por particiones de clave
-> primaria. Un snapshot inicial copia las filas que ya existen y se une al streaming sin huecos ni
-> repeticiones, y se pueden excluir tablas y columnas, enmascarar columnas y renombrar. `walstream
-> run` lo configura todo desde un archivo YAML y expone una API de administración y métricas de
-> Prometheus, con un dashboard de Grafana que muestra el lag y el throughput en vivo. Pruebas de
-> caos de red con Toxiproxy, microbenchmarks JMH y una prueba de carga de punta a punta miden y
-> respaldan todo lo anterior: los números están en [Rendimiento](#rendimiento). El protocolo de
-> replicación también puede hablarlo un cliente propio escrito sobre Netty, en lugar de pgjdbc:
-> ver [Cliente de replicación propio](#cliente-de-replicación-propio).
+Decodifica a mano el protocolo `pgoutput`, entrega cada cambio al menos una vez a Kafka, Redis Streams, webhooks
+firmados, archivos JSON Lines o una tabla de PostgreSQL (ahí, exactamente una vez) y solo le confirma una posición a
+PostgreSQL cuando todos los destinos la tienen: matar el proceso nunca pierde un cambio.
+
+[![CI](https://github.com/IrvinSegura/WalStream/actions/workflows/ci.yml/badge.svg)](https://github.com/IrvinSegura/WalStream/actions/workflows/ci.yml)
+![Java 25](https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&logoColor=white)
+![PostgreSQL 13-18](https://img.shields.io/badge/PostgreSQL-13%20a%2018-4169E1?logo=postgresql&logoColor=white)
+![pgoutput](https://img.shields.io/badge/replicaci%C3%B3n%20l%C3%B3gica-pgoutput-336791)
+![Netty](https://img.shields.io/badge/Netty-4.2-0B1220)
+![Kafka](https://img.shields.io/badge/Kafka-sink-231F20?logo=apachekafka&logoColor=white)
+![Redis Streams](https://img.shields.io/badge/Redis-Streams-DC382D?logo=redis&logoColor=white)
+![Prometheus + Grafana](https://img.shields.io/badge/Prometheus-Grafana-E6522C?logo=prometheus&logoColor=white)
+![Testcontainers](https://img.shields.io/badge/pruebas-Testcontainers%20%2B%20Toxiproxy-2496ED?logo=docker&logoColor=white)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
+
+[En acción](#walstream-en-acción) ·
+[Funcionalidades](#funcionalidades) ·
+[Inicio rápido](#inicio-rápido) ·
+[Garantías](#garantías-de-entrega) ·
+[Rendimiento](#rendimiento) ·
+[Arquitectura](#arquitectura) ·
+[Pruebas](#pruebas)
+
+<br>
+
+<img src="docs/images/watch.svg" alt="walstream init crea el slot; una transacción con dos inserts, un update y un delete en psql; walstream watch imprime cuatro eventos JSON: dos inserts que comparten el LSN del commit y el xid, un update y un delete" width="100%">
+
+<sub><code>walstream watch</code> contra el PostgreSQL del demo: una transacción con dos tablas, un <code>UPDATE</code> y un
+<code>DELETE</code>, cada cambio como una línea JSON con id determinista y valores tipados.</sub>
+
+</div>
+
+---
+
+## Tabla de contenido
+
+- [Resumen](#resumen)
+- [WalStream en acción](#walstream-en-acción)
+- [Funcionalidades](#funcionalidades)
+- [Inicio rápido](#inicio-rápido)
+  - [Snapshot inicial](#snapshot-inicial)
+  - [Snapshot de una tabla durante el streaming](#snapshot-de-una-tabla-durante-el-streaming)
+  - [Filtros, enmascaramiento y renombrado](#filtros-enmascaramiento-y-renombrado)
+- [Garantías de entrega](#garantías-de-entrega)
+- [Sinks](#sinks)
+- [Ejecutar como servicio](#ejecutar-como-servicio)
+  - [API de administración y métricas](#api-de-administración-y-métricas)
+  - [Heartbeats](#heartbeats)
+  - [Alta disponibilidad](#alta-disponibilidad)
+  - [Cliente de replicación propio](#cliente-de-replicación-propio)
+  - [Demo con Grafana](#demo-con-grafana)
+- [Comandos](#comandos)
+- [Preparar la base de datos](#preparar-la-base-de-datos)
+- [Rendimiento](#rendimiento)
+- [Stack tecnológico](#stack-tecnológico)
+- [Arquitectura](#arquitectura)
+- [Decisiones técnicas](#decisiones-técnicas)
+- [Pruebas](#pruebas)
+- [Desarrollo](#desarrollo)
+- [Documentación](#documentación)
+
+## Resumen
+
+| | |
+|---|---|
+| **Problema** | Llevar los cambios de una base PostgreSQL a otros sistemas (un bus de eventos, una caché, un data warehouse, otro servicio) suele resolverse con polling, que pierde los borrados y carga la base, con triggers, que agregan trabajo a cada escritura, o con escrituras dobles desde la aplicación, que se desincronizan en cuanto una de las dos falla. |
+| **Solución** | Leer el WAL, el registro que PostgreSQL ya escribe para cada transacción, como lo hace una réplica: WalStream decodifica `pgoutput` byte por byte, arma cada transacción en eventos con id determinista y valores tipados, los entrega a uno o varios destinos y solo entonces avanza el slot. Un reinicio, un `kill -9` o una red que se cae a mitad del stream nunca pierden un cambio. |
+| **Para quién** | Equipos con PostgreSQL 13 o posterior que necesitan reaccionar a los cambios de sus tablas: invalidar cachés, alimentar Kafka o un data warehouse, auditar, sincronizar otro servicio o reconstruir una tabla en otro lado. |
+| **Cómo se usa** | `walstream watch` para ver el stream en la terminal como JSON Lines, o `walstream run --config walstream.yml` como servicio, con API de administración, métricas de Prometheus y un dashboard de Grafana. |
+
+> [!NOTE]
+> **Estado: completo.** WalStream crea y valida el slot y la publicación, decodifica a mano cada mensaje de `pgoutput`,
+> agrupa los cambios de cada transacción en eventos con IDs deterministas y valores tipados, y los entrega al menos una
+> vez. Pruebas de caos de red con Toxiproxy, microbenchmarks JMH y una prueba de carga de punta a punta respaldan todo:
+> los números están en [Rendimiento](#rendimiento).
+
+> [!TIP]
+> Para verlo todo funcionando sin instalar nada más que Docker:
+> `docker compose -f deploy/docker-compose.yml --profile demo up --build` y abre <http://127.0.0.1:3000>
+> ([Demo con Grafana](#demo-con-grafana)).
+
+## WalStream en acción
+
+Todas las imágenes salen de ejecuciones reales contra el entorno de [deploy/docker-compose.yml](deploy/docker-compose.yml)
+(PostgreSQL 18) y de las pruebas de integración del repositorio.
+
+### Byte por byte
+
+`walstream dump` muestra lo mismo que `watch`, pero como lo envía PostgreSQL: cada mensaje de `pgoutput` con su
+posición en el WAL, su tipo y su hex dump. Así se escribió el decodificador.
+
+<p align="center"><img src="docs/images/dump.svg" alt="walstream dump: los mensajes Begin, Relation, Insert, Relation, Insert y Commit de la transacción del teclado mecánico, cada uno con su LSN, tipo, tamaño y hex dump" width="72%"></p>
+
+<p align="center"><sub><b>La transacción del teclado mecánico.</b> <code>Begin</code>, la descripción de cada tabla (<code>Relation</code>, con posición <code>0/0</code> porque no viene de un registro del WAL), un <code>Insert</code> por fila con sus columnas como texto, y el <code>Commit</code>.</sub></p>
+
+### Confirmar y continuar
+
+Sin `--confirm`, el slot no avanza y la siguiente ejecución vuelve a recibir los mismos cambios. Con `--confirm`,
+WalStream le confirma a PostgreSQL lo que ya escribió, y la siguiente ejecución empieza justo después.
+
+<img src="docs/images/confirm-resume.svg" alt="walstream watch --confirm --limit 1 imprime y confirma la transacción de los dos inserts; la siguiente ejecución recibe el update y el delete" width="100%">
+
+<p align="center"><sub><b>Al menos una vez, sin huecos.</b> La primera ejecución confirma la transacción de los inserts; la segunda continúa con el <code>UPDATE</code> y el <code>DELETE</code>, con los mismos ids que tenían antes.</sub></p>
+
+### Enmascarar antes de entregar
+
+Las reglas se aplican antes de que cualquier destino vea el evento: aquí el nombre del producto sale como un HMAC-SHA256,
+la tabla `public.products` llega como `catalog.items` y la columna `observed_at` de `prices` desaparece.
+
+<img src="docs/images/masking.svg" alt="walstream watch con --mask public.products:name:hash, --rename-table public.products=catalog.items y --exclude-columns public.prices:observed_at: el nombre sale como hash, la tabla como catalog.items y la columna observed_at no aparece" width="100%">
+
+### Como servicio, con métricas
+
+`walstream run` corre como servicio y expone una API de administración y métricas de Prometheus. El perfil `demo` del
+compose levanta WalStream, Prometheus, Grafana y un proceso que escribe precios cada segundo; la captura es de una ráfaga
+de unas 1,2 millones de filas en 100 segundos, con el lag por debajo de un segundo.
+
+<img src="docs/images/grafana-dashboard.png" alt="Dashboard de Grafana de WalStream: estado Streaming, throughput de 9800 eventos por segundo, lag, WAL pendiente, sinks pausados, eventos por segundo por tabla y operación subiendo a 12 500, lag de replicación, WAL retenido, tiempo de entrega p50 y p99 por sink, profundidad de colas y reintentos, dead letters y heartbeats fallidos en cero" width="100%">
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/admin-status.svg" alt="curl a /health responde UP y STREAMING; /status muestra la fase, las posiciones recibida y entregada, el lag en bytes y segundos, el último heartbeat y cada sink con su posición y sus colas">
+      <p><b>API de administración.</b> <code>/health</code> para el supervisor y <code>/status</code> con la posición recibida, la entregada por todos los sinks (la que se confirma), el lag y el estado de cada sink.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/slot-status.svg" alt="walstream slot status del slot del demo: activo, posición confirmada, restart LSN, wal status reserved, lag de 0 bytes y el WAL retenido">
+      <p><b>El slot, desde la terminal.</b> <code>walstream slot status</code> muestra la posición confirmada, el estado del WAL y cuánto WAL retiene el slot en el servidor.</p>
+    </td>
+  </tr>
+</table>
+
+### Las garantías, probadas
+
+Las garantías no se suponen: hay una prueba para cada una. `CrashRecoveryIT` mata un `walstream watch --confirm` en
+ejecución con `kill -9` y comprueba que todo cambio llega; `NetworkChaosIT` pone Toxiproxy entre WalStream, PostgreSQL y un
+webhook para cortar la conexión, meter latencia o descartar paquetes sin cerrar nada, con los dos clientes de replicación.
+
+<img src="docs/images/tests.svg" alt="Las pruebas de garantías de entrega: CrashRecoveryIT, SafeConfirmationIT, WebhookDeadLetterIT y los diez casos de NetworkChaosIT pasan; 14 pruebas, 0 fallas, BUILD SUCCESSFUL en 2 minutos 33 segundos" width="100%">
+
+## Funcionalidades
+
+- **Captura sin tocar la aplicación.** Replicación lógica con el plugin integrado `pgoutput`: no hay polling, triggers ni
+  escrituras dobles, y el rol solo necesita `REPLICATION` y `SELECT`. `walstream init` valida las tablas, la *replica
+  identity* y la publicación, y crea el slot.
+- **Decodificador propio.** Cada mensaje del protocolo (`Begin`, `Relation`, `Insert`, `Update`, `Delete`, `Truncate`,
+  `Message`, `Commit` y los del protocolo 2 para transacciones en curso) se lee byte por byte, sin I/O y con *golden files*
+  capturados de un PostgreSQL real.
+- **Eventos con sentido.** Una transacción completa a la vez, con id `<LSN del commit>:<índice>` que se repite igual en
+  cada reenvío, valores tipados (`numeric` como string exacto, `timestamptz` en UTC, `jsonb` embebido, arrays) y valores
+  TOAST sin cambios marcados en lugar de `null`.
+- **Entrega al menos una vez, o exactamente una.** El slot solo avanza cuando todos los sinks entregaron; el sink `jdbc`
+  guarda evento y posición en la misma transacción del destino, así que un cambio repetido nunca se inserta dos veces.
+- **Seis destinos.** stdout, archivo JSON Lines con `fsync` por grupo de transacciones, webhook firmado con HMAC, Redis
+  Streams, Kafka con llave por fila y una tabla de PostgreSQL; con particiones por clave primaria, reintentos con backoff
+  y dead letter queue.
+- **Snapshots sin huecos.** Un snapshot inicial que se une al stream sin repetir ni perder filas, y snapshots de una
+  tabla durante el streaming con marcas de agua en el WAL, sin detener el stream ni tocar el slot.
+- **Filtros, enmascaramiento y renombrado.** Excluir tablas y columnas, enmascarar con HMAC-SHA256 o `null`, y renombrar
+  tablas y columnas antes de que los eventos salgan del proceso.
+- **Listo para operar.** Configuración en YAML validada al arrancar, API de administración con token (pausar sinks,
+  pedir snapshots), métricas de Prometheus, dashboard de Grafana, heartbeats que evitan que el slot retenga WAL y
+  detectan una conexión muerta, y alta disponibilidad con varias instancias y un *advisory lock*.
+- **Cliente de replicación propio.** Opcionalmente, el protocolo de replicación lo habla un cliente escrito sobre Netty
+  (TLS, SCRAM-SHA-256, copy en ambos sentidos) en lugar de pgjdbc.
 
 ## Inicio rápido
 
@@ -238,7 +387,8 @@ sink va lento, WalStream deja de leer pero mantiene viva la conexión de replica
 y la prueba de caos que mata el proceso al azar, están en
 [docs/delivery-guarantees.md](docs/delivery-guarantees.md). El sink `jdbc` va más allá: guarda cada
 evento y su posición en la misma transacción del destino, así que un cambio repetido no se inserta
-dos veces ([ADR-0014](docs/adr/0014-exactly-once-into-a-postgresql-table.md)).
+dos veces ([ADR-0014](docs/adr/0014-exactly-once-into-a-postgresql-table.md)). Las pruebas que
+respaldan cada garantía están en [Pruebas](#pruebas).
 
 ```bash
 walstream slot status    # posición, estado del WAL y cuánto WAL retiene el slot
@@ -576,7 +726,8 @@ p99), colas, reintentos, dead letters y heartbeats. La configuración está en
 [deploy/walstream.yml](deploy/walstream.yml); los eventos también se ven con
 `docker compose -f deploy/docker-compose.yml logs -f walstream`. El demo usa su propio slot,
 `demo_slot`: elimínalo al terminar (`walstream slot drop --slot demo_slot`) o borra los volúmenes
-con `down -v`.
+con `down -v`. Una captura del dashboard durante una ráfaga de escrituras está en
+[Como servicio, con métricas](#como-servicio-con-métricas).
 
 ## Comandos
 
@@ -701,6 +852,8 @@ carga:
 | Costo para PostgreSQL: inserts/s con un slot sin leer / con WalStream leyendo | sin costo medible / −18,2 % |
 | Decodificar un `INSERT` / decodificarlo y ensamblar el evento / escribirlo como JSON (JMH) | 106 ns / 1,2 µs / 1,2 µs |
 
+<img src="docs/images/throughput.svg" alt="Eventos por segundo de punta a punta, mediana de 3 corridas: 53 548 con la aplicación escribiendo a la vez, 69 986 drenando un backlog hacia el sink de archivo con fsync y 75 630 hacia un sink que descarta; la meta del MVP era 10 000" width="100%">
+
 El criterio del MVP era 10 000 eventos/s hacia el archivo. El límite está en el *walsender* de
 PostgreSQL, que decodifica el WAL en un solo proceso, no en WalStream ni en el disco: agrupando
 en un solo `fsync` las transacciones que esperan en la cola, el sink de archivo queda dentro del
@@ -710,7 +863,65 @@ reproducirlo están en [docs/benchmarks.md](docs/benchmarks.md) y el
 [ADR-0010](docs/adr/0010-how-performance-is-measured.md). La historia completa del proyecto está
 en el artículo [Leyendo el WAL byte por byte](docs/reading-the-wal-byte-by-byte.md).
 
-## Estructura del proyecto
+## Stack tecnológico
+
+| Capa | Tecnologías |
+|---|---|
+| Lenguaje | Java 25 con hilos virtuales, sin frameworks de aplicación |
+| Build | Gradle multi-módulo con Kotlin DSL y catálogo de versiones, `-Xlint:all -Werror` |
+| Origen | PostgreSQL 13 a 18, replicación lógica con `pgoutput` (protocolos 1 y 2), pgjdbc |
+| Cliente de replicación propio | Netty 4.2: TLS, SCRAM-SHA-256, MD5 y el modo copy del protocolo de replicación |
+| Destinos | `java.net.http` (webhook con HMAC-SHA256), Lettuce (Redis Streams), kafka-clients, pgjdbc (sink JDBC) |
+| CLI y configuración | picocli, Jackson 3 con YAML validado a mano |
+| Operación | `com.sun.net.httpserver` (API de administración), Micrometer, Prometheus y Grafana |
+| Pruebas | JUnit 6, AssertJ, Awaitility, Testcontainers (PostgreSQL, Redis, Kafka) y Toxiproxy |
+| Rendimiento | JMH, una prueba de carga de punta a punta y JFR para el pico del heap |
+| Entrega | Docker (imagen con solo el JRE), Docker Compose, GitHub Actions con escaneo de la imagen con Trivy |
+
+## Arquitectura
+
+Un pipeline de una sola dirección: el origen recibe los mensajes del slot, el decodificador los convierte en mensajes
+tipados, el ensamblador arma cada transacción en eventos, las transformaciones aplican las reglas y el dispatcher entrega
+a cada sink en sus propias colas. La posición vuelve en sentido contrario: solo se confirma a PostgreSQL lo que todos los
+sinks ya entregaron.
+
+```mermaid
+flowchart LR
+    PG[("PostgreSQL<br/>slot + publicación")] -->|"XLogData<br/>(pgoutput)"| SRC["ReplicationSource<br/>pgjdbc o walstream-pgwire"]
+    SRC --> DEC["PgOutputDecoder<br/>bytes → mensajes"]
+    DEC --> ASM["TransactionAssembler<br/>SchemaRegistry, TypeConverter"]
+    SNAP["InitialSnapshot<br/>TableSnapshot"] --> ASM
+    ASM --> TR["EventTransformer<br/>filtros, máscaras, renombres"]
+    TR --> DISP["SinkDispatcher<br/>colas, particiones,<br/>reintentos, DLQ"]
+    DISP --> FILE["stdout / archivo"]
+    DISP --> HOOK["webhook"]
+    DISP --> REDIS["Redis Streams"]
+    DISP --> KAFKA["Kafka"]
+    DISP --> JDBC[("PostgreSQL destino<br/>exactamente una vez")]
+    DISP -.->|"posición entregada<br/>por cada sink"| OFF["OffsetTracker"]
+    OFF -.->|"confirmed_flush_lsn"| PG
+```
+
+### Vida de una transacción
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Aplicación
+    participant PG as PostgreSQL
+    participant WS as WalStream
+    participant S as Sinks
+    App->>PG: COMMIT
+    PG->>WS: Begin, Relation, Insert/Update/Delete, Commit (pgoutput)
+    WS->>WS: Decodifica y arma la transacción, con un id por evento
+    WS->>S: Entrega el lote a cada sink (reintentos, DLQ)
+    S-->>WS: Entregado
+    WS->>WS: OffsetTracker: la posición que todos entregaron
+    WS->>PG: Standby status update (confirma esa posición)
+    Note over PG,WS: Si WalStream muere antes de confirmar,<br/>el slot reenvía la transacción con los mismos ids
+```
+
+### Módulos
 
 | Módulo | Contenido |
 |---|---|
@@ -731,7 +942,51 @@ en el artículo [Leyendo el WAL byte por byte](docs/reading-the-wal-byte-by-byte
 | `walstream-benchmarks` | Microbenchmarks JMH del camino crítico y la prueba de carga de punta a punta (`LoadTest`). No corren con `build` |
 | `walstream-integration-tests` | Pruebas contra un PostgreSQL real en Docker (Testcontainers), que también es el destino del sink JDBC, Redis para su sink y Toxiproxy para fallas de red |
 
-Las decisiones de diseño están registradas como ADRs numerados en [docs/adr](docs/adr).
+
+## Decisiones técnicas
+
+Cada decisión está registrada como un ADR en [docs/adr](docs/adr), con el contexto, las alternativas descartadas y sus
+consecuencias.
+
+| ADR | Decisión |
+|---|---|
+| [0001](docs/adr/0001-decode-pgoutput-by-hand.md) | Decodificar a mano `pgoutput`, el plugin integrado, en un módulo sin I/O, en lugar de `wal2json` o `decoderbufs`, que exigen extensiones en el servidor |
+| [0002](docs/adr/0002-decoded-message-model.md) | Un modelo de mensajes que representa la ausencia de forma explícita (tupla anterior, `NULL`, TOAST sin cambios) |
+| [0003](docs/adr/0003-change-events-and-transaction-batches.md) | Id de evento `<LSN del commit>:<índice>`, determinista en cada reenvío, y la transacción como unidad de entrega |
+| [0004](docs/adr/0004-confirm-what-every-sink-delivered.md) | El slot es la única posición durable, y solo se confirma lo que todos los sinks entregaron |
+| [0005](docs/adr/0005-partitions-retries-and-dead-letters.md) | Particiones, reintentos y dead letters en el dispatcher, no en cada sink |
+| [0006](docs/adr/0006-initial-snapshot-with-an-exported-snapshot.md) | El snapshot inicial y el slot en el mismo punto, con un snapshot exportado |
+| [0007](docs/adr/0007-filters-masking-and-renaming.md) | Un solo `EventTransformer` antes de cualquier sink o dead letter queue |
+| [0008](docs/adr/0008-running-as-a-service.md) | `walstream run`: un módulo de servidor, YAML validado a mano y secretos solo en variables de entorno |
+| [0009](docs/adr/0009-a-silent-connection-fails-the-run.md) | Los heartbeats también prueban que la conexión sigue viva; una conexión muda termina la ejecución |
+| [0010](docs/adr/0010-how-performance-is-measured.md) | Cómo se mide el rendimiento: JMH para el camino crítico y una prueba de carga de punta a punta |
+| [0011](docs/adr/0011-incremental-snapshots-with-watermarks.md) | Snapshots de una tabla durante el streaming con marcas de agua en el WAL |
+| [0012](docs/adr/0012-group-commit-for-sinks-that-fall-behind.md) | *Group commit*: un sink atrasado entrega juntas las transacciones en cola, con un solo `fsync` |
+| [0013](docs/adr/0013-names-that-say-what-they-mean.md) | Nombres que dicen lo que significan, en el JSON, la configuración y el código |
+| [0014](docs/adr/0014-exactly-once-into-a-postgresql-table.md) | Exactamente una vez en una tabla de PostgreSQL: evento y posición en la misma transacción |
+| [0015](docs/adr/0015-high-availability-with-an-advisory-lock.md) | Alta disponibilidad con un *advisory lock* de PostgreSQL |
+| [0016](docs/adr/0016-a-kafka-sink-keyed-by-row.md) | Un sink de Kafka con la clave primaria como llave, para conservar el orden por fila |
+| [0017](docs/adr/0017-a-replication-client-of-its-own-on-netty.md) | Un cliente de replicación propio sobre Netty, opcional junto a pgjdbc |
+
+## Pruebas
+
+64 clases de pruebas unitarias y 23 de integración. Las de integración corren contra PostgreSQL real en Docker
+(Testcontainers), que también es el destino del sink JDBC, junto con Redis, Kafka y Toxiproxy.
+
+| Prueba | Qué comprueba |
+|---|---|
+| `GoldenFilesTest`, `PgOutputDecoderIT` | Cada mensaje del protocolo 1 se decodifica, contra bytes capturados de un PostgreSQL real |
+| `CrashRecoveryIT` | Matar `walstream watch --confirm` con `kill -9` en momentos al azar (10 veces en el build, 100 a pedido) nunca pierde un cambio |
+| `SafeConfirmationIT` | Nunca se confirma más allá del sink más lento, y un sink detenido no hace que se pierda la conexión |
+| `NetworkChaosIT` | Latencia con jitter, una conexión cortada, una red que descarta todo sin cerrar nada y un webhook cuyas respuestas se pierden, con pgjdbc y con el cliente propio |
+| `WebhookDeadLetterIT` | Un lote que el webhook rechaza se reintenta, va a la dead letter queue y el stream sigue |
+| `SnapshotIT`, `IncrementalSnapshotIT` | El snapshot inicial y el de una tabla durante el streaming se unen al stream sin huecos ni repeticiones |
+| `JdbcSinkIT`, `KafkaSinkIT`, `RedisStreamSinkIT` | Cada destino, contra el servicio real |
+| `HighAvailabilityIT` | Dos instancias con el mismo slot: una transmite, la otra espera y toma el relevo cuando la líder se detiene o pierde el lock |
+| `ToastAndReplicaIdentityIT`, `StreamingTransactionsIT` | Valores TOAST, cada *replica identity* y transacciones grandes enviadas en curso (protocolo 2) |
+| `ReplicationConnectionIT` | El cliente propio sobre Netty: una captura completa sobre TLS, la verificación del servidor, `requireAuth` y la contraseña en texto plano solo sobre TLS verificado |
+
+Cómo correrlas está en [Desarrollo](#desarrollo).
 
 ## Desarrollo
 
@@ -791,6 +1046,22 @@ pruebas de integración. Para capturarlos de nuevo (para otra versión de Postgr
   (`./gradlew build`, que incluye las pruebas de integración) y una revisión de calidad,
   mantenibilidad, nombres, seguridad y rendimiento de lo que cambió.
 
+## Documentación
+
+| Documento | Contenido |
+|---|---|
+| [Protocolo pgoutput](docs/pgoutput-protocol.md) | El formato de cada mensaje que decodifica WalStream |
+| [Garantías de entrega](docs/delivery-guarantees.md) | Qué se entrega, cuándo se confirma y cómo se comporta ante cada falla, con las pruebas de caos |
+| [Benchmarks](docs/benchmarks.md) | Metodología, rangos de cada medición y cómo reproducirlas |
+| [Leyendo el WAL byte por byte](docs/reading-the-wal-byte-by-byte.md) | La historia del proyecto, en forma de artículo |
+| [ADRs](docs/adr) | Las 17 decisiones de diseño |
+
 ## Licencia
 
 [MIT](LICENSE).
+
+---
+
+<div align="center">
+<sub>Hecho por <a href="https://github.com/IrvinSegura">Irvin Segura</a> · <a href="LICENSE">MIT</a></sub>
+</div>
