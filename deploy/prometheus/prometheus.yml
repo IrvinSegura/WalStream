@@ -1,0 +1,9 @@
+# Scrapes WalStream's metrics in the compose demo.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: walstream
+    static_configs:
+      - targets: ["walstream:8090"]

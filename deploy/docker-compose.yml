@@ -1,0 +1,119 @@
+# Local PostgreSQL with logical replication enabled, for development and the demo.
+#   docker compose -f deploy/docker-compose.yml up -d
+# The `demo` profile adds WalStream, Prometheus, Grafana (http://127.0.0.1:3000) and a writer:
+#   docker compose -f deploy/docker-compose.yml --profile demo up --build
+# Integration tests use the same image (LogicalPostgresContainer in walstream-testkit). Images are
+# pinned by digest, with the tag kept for people and for Dependabot, which updates both.
+name: walstream
+
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    environment:
+      POSTGRES_DB: pricemonitor
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres # development only
+    ports:
+      # 5433 on the host, so it does not clash with another local PostgreSQL on 5432.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - ./postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d pricemonitor"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  walstream:
+    profiles: [demo]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      WALSTREAM_DB_PASSWORD: walstream # development only
+      # No token is written here: export one before `up` to turn on pausing and table snapshots,
+      # such as WALSTREAM_ADMIN_TOKEN=$(openssl rand -hex 24). Without it they answer 403.
+      WALSTREAM_ADMIN_TOKEN: ${WALSTREAM_ADMIN_TOKEN:-}
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ./walstream.yml:/etc/walstream/walstream.yml:ro
+      - walstream-data:/var/lib/walstream
+    restart: on-failure
+    # /health answers 200 while snapshotting or streaming. The image has no curl, so bash speaks
+    # HTTP itself; $$ is compose's escape for a literal $.
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8090
+          && printf 'GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+          && read -r -t 5 _ status _ <&3
+          && [ "$$status" = 200 ]
+      interval: 10s
+      timeout: 6s
+      start_period: 60s
+      retries: 3
+
+  prometheus:
+    profiles: [demo]
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    depends_on:
+      walstream:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    profiles: [demo]
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    depends_on: [prometheus]
+    environment:
+      # A read-only dashboard for the demo, open without signing in. Development only.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      # No sign-in at all, so the default admin/admin account cannot be used.
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/walstream.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+  # Writes a few prices every second, so the dashboard has something to show.
+  writer:
+    profiles: [demo]
+    image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: pricemonitor
+      PGUSER: postgres
+      PGPASSWORD: postgres # development only
+    command:
+      - sh
+      - -c
+      - |
+        psql -v ON_ERROR_STOP=1 -c "INSERT INTO products (name) SELECT 'product ' || g FROM generate_series(1, 20) g WHERE NOT EXISTS (SELECT 1 FROM products)"
+        while true; do
+          psql -q -c "INSERT INTO prices (product_id, amount, currency) SELECT id, round((random() * 100)::numeric, 2), 'MXN' FROM products ORDER BY random() LIMIT 5" || true
+          sleep 1
+        done
+
+volumes:
+  postgres-data:
+  walstream-data:

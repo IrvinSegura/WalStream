@@ -1,0 +1,30 @@
+# WalStream's configuration for the compose demo (`--profile demo`). Secrets are never written
+# here: each `...Env` key names the environment variable that holds one.
+source:
+  jdbcUrl: jdbc:postgresql://postgres:5432/pricemonitor
+  user: walstream
+  passwordEnv: WALSTREAM_DB_PASSWORD
+  # A slot of its own, so the demo does not take over the slot of `walstream init` on the host.
+  slot: demo_slot
+  publication: walstream_pub
+  # On the first run, the rows that already exist arrive first (op "r"), then the stream.
+  snapshot: initial
+  heartbeat:
+    interval: 10s
+
+sinks:
+  # Every event as one JSON line in `docker compose logs walstream`.
+  - name: console
+    type: stdout
+  # And appended to a file, forced to disk before the slot advances.
+  - name: archive
+    type: file
+    path: /var/lib/walstream/events.jsonl
+
+admin:
+  # Inside the container; compose publishes the port on 127.0.0.1 only.
+  host: 0.0.0.0
+  port: 8090
+  tokenEnv: WALSTREAM_ADMIN_TOKEN
+  # The name Prometheus reaches it by on the compose network; localhost is always answered.
+  allowedHosts: [walstream]
