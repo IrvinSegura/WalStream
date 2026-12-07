@@ -48,6 +48,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.kafka.KafkaContainer;
 
 /** The Kafka sink against a real broker, alone and behind {@code walstream run}. */
@@ -89,6 +91,21 @@ class KafkaSinkIT {
                 .map(record -> header(record, "walstream.op")).toList();
         assertThat(row2).containsExactly("c", "u");
         assertThat(text(records.getFirst().value())).contains("\"source\":{\"database\":\"db\"");
+    }
+
+    // snappy and lz4 load native code on first use, so a codec upgrade only shows here.
+    @ParameterizedTest
+    @ValueSource(strings = {"gzip", "snappy", "lz4", "zstd"})
+    void eachCompressionCodecRoundTrips(String compression) throws Exception {
+        String topic = "codec." + compression;
+        createTopics(topic);
+        try (KafkaSink sink = open(topic, compression, Duration.ofSeconds(10))) {
+            sink.deliver(inserts(1, 1, 2));
+        }
+
+        List<ConsumerRecord<byte[], byte[]>> records = consume(topic, 2);
+        assertThat(records).extracting(record -> text(record.key()))
+                .containsExactlyInAnyOrder("{\"id\":1}", "{\"id\":2}");
     }
 
     @Test
@@ -167,8 +184,12 @@ class KafkaSinkIT {
     }
 
     private static KafkaSink open(String topic, Duration timeout) {
+        return open(topic, "none", timeout);
+    }
+
+    private static KafkaSink open(String topic, String compression, Duration timeout) {
         return KafkaSink.open("it", new KafkaSink.Connection(List.of(KAFKA.getBootstrapServers()), false,
-                Optional.empty(), Optional.empty(), Optional.empty(), null), topic, "none", timeout);
+                Optional.empty(), Optional.empty(), Optional.empty(), null), topic, compression, timeout);
     }
 
     private static void createTopics(String... topics) throws Exception {
