@@ -2,13 +2,13 @@
 # The build stage compiles with the same JDK the Gradle toolchain asks for; the image only has a JRE.
 # Base images are pinned by digest; Dependabot updates the tag and the digest together.
 
-FROM eclipse-temurin:25-jdk-noble@sha256:4ddc1a8bdaf283421df5487411aff10b797ccf1e06a339041005114c8f489b5c AS build
+FROM eclipse-temurin:25-jdk-noble@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f AS build
 WORKDIR /src
 COPY . .
 # Downloads Gradle and the dependencies on the first build; tests run in CI, not here.
 RUN ./gradlew --no-daemon --quiet :walstream-cli:installDist
 
-FROM eclipse-temurin:25-jre-noble@sha256:f3dd0838e69b881cc382237d5901e74ae3705b1056ad964b2e0e523b174fef99
+FROM eclipse-temurin:25-jre-noble@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
 # A user of its own, which owns only the directory the file sinks write to.
 RUN useradd --system --uid 10001 --create-home --home-dir /var/lib/walstream walstream
 COPY --from=build /src/walstream-cli/build/install/walstream /opt/walstream
