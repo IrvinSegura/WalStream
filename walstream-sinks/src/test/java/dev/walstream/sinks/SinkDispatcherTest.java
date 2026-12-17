@@ -166,10 +166,20 @@ class SinkDispatcherTest {
         dispatcher = start(4, interrupting);
 
         dispatcher.offer(transaction(1), WAIT);
-        dispatcher.offer(transaction(2), WAIT);
 
-        assertThatThrownBy(() -> dispatcher.awaitDelivered(WAIT))
-                .isInstanceOf(DeliveryException.class)
+        // The worker fails when it next waits for work, just after delivering; until then the
+        // dispatcher looks idle. Offering more raced that failure, so look again until it shows.
+        DeliveryException failure = null;
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (failure == null && System.nanoTime() < deadline) {
+            try {
+                dispatcher.awaitDelivered(WAIT);
+                Thread.sleep(10);
+            } catch (DeliveryException e) {
+                failure = e;
+            }
+        }
+        assertThat(failure).isNotNull()
                 .hasMessageStartingWith("Sink interrupting stopped")
                 .hasCauseInstanceOf(InterruptedException.class);
         assertThat(delivered).containsEntry("interrupting", endLsn(1));
