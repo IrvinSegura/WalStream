@@ -87,6 +87,11 @@ class NetworkChaosIT {
     private static final int WEBHOOK_PROXY_PORT = 8667;
     private static final Duration AWAIT_TIMEOUT = Duration.ofSeconds(60);
     private static final byte[] SECRET = "a network chaos test secret, 32b".getBytes(StandardCharsets.US_ASCII);
+    // pgjdbc reads only what is already buffered, so it notices a closed connection only when a
+    // status update fails to go out, which through Docker's port forwarding can take a minute or
+    // more. A short silence timeout bounds that, as in production, instead of the 5 min default.
+    private static final CaptureOptions DROP_OPTIONS =
+            CaptureOptions.of(Lsn.ZERO, true, 0).withHeartbeat(Duration.ZERO, Duration.ofSeconds(3));
     private static final Pattern ROW_NAME = Pattern.compile("\"name\":\"row-(\\d+)\"");
 
     // The webhook runs in this JVM; Toxiproxy reaches it through Testcontainers' host tunnel, which
@@ -180,21 +185,23 @@ class NetworkChaosIT {
         int rows = 600;
         RecordingSink first = new RecordingSink("first");
         EngineRunner firstRun = EngineRunner.start(new CaptureEngine(throughProxy(name + "_slot", name + "_pub", client),
-                List.of(SinkConfig.of(first)), CaptureOptions.of(Lsn.ZERO, true, 0)));
-        Future<?> writing = insertRows(name, 1, rows);
+                List.of(SinkConfig.of(first)), DROP_OPTIONS));
+        Future<?> writing = insertRows(name, 1, rows / 2);
 
         await().atMost(AWAIT_TIMEOUT).until(() -> firstRun.running() && ids(first).size() >= 100);
         proxy.disable(); // Closes every connection through the proxy, mid-stream.
+        // The first half may still reach the first run in full; the second half is written while
+        // the network is down, so the next run always has rows the first never saw.
+        writing.get();
+        insertRows(name, rows / 2 + 1, rows).get();
         await().atMost(AWAIT_TIMEOUT).until(() -> stoppedWith(firstRun) != null);
         assertThat(stoppedWith(firstRun)).isInstanceOf(SQLException.class);
         proxy.enable();
-        writing.get();
         await().atMost(AWAIT_TIMEOUT).until(() -> !slotActive(name + "_slot"));
 
         RecordingSink second = new RecordingSink("second");
         EngineRunner secondRun = EngineRunner.start(new CaptureEngine(
-                throughProxy(name + "_slot", name + "_pub", client), List.of(SinkConfig.of(second)),
-                CaptureOptions.of(Lsn.ZERO, true, 0)));
+                throughProxy(name + "_slot", name + "_pub", client), List.of(SinkConfig.of(second)), DROP_OPTIONS));
         try {
             await().atMost(AWAIT_TIMEOUT).until(() -> secondRun.running() && ids(second).contains(rows));
         } finally {
