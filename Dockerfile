@@ -1,14 +1,14 @@
 # WalStream's image, built from source: `docker compose -f deploy/docker-compose.yml --profile demo up`.
 # The build stage compiles with the same JDK the Gradle toolchain asks for; the image only has a JRE.
-# Base images are pinned by digest; Dependabot updates the tag and the digest together.
+# Base images are pinned by digest; bump the tag and the digest together, by hand.
 
-FROM eclipse-temurin:25-jdk-noble@sha256:4ddc1a8bdaf283421df5487411aff10b797ccf1e06a339041005114c8f489b5c AS build
+FROM eclipse-temurin:25-jdk-noble@sha256:0538ad255ad3893e3598b0b46f0314ae258481d483428c28f0ec3743602ac210 AS build
 WORKDIR /src
 COPY . .
 # Downloads Gradle and the dependencies on the first build; tests run in CI, not here.
 RUN ./gradlew --no-daemon --quiet :walstream-cli:installDist
 
-FROM eclipse-temurin:25-jre-noble@sha256:f3dd0838e69b881cc382237d5901e74ae3705b1056ad964b2e0e523b174fef99
+FROM eclipse-temurin:25-jre-noble@sha256:4d4dcd22a86e89648ddee73ca484ae307df38d26c33a7475fe0b0458d2da2c0e
 # A user of its own, which owns only the directory the file sinks write to.
 RUN useradd --system --uid 10001 --create-home --home-dir /var/lib/walstream walstream
 COPY --from=build /src/walstream-cli/build/install/walstream /opt/walstream
