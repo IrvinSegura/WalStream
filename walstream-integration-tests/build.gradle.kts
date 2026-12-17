@@ -34,6 +34,10 @@ dependencies {
 }
 
 tasks.test {
+    // Their outcome depends on Docker, the network and timing, which Gradle cannot see as inputs:
+    // a result reused from the build cache or an earlier run would hide a test that fails only sometimes.
+    outputs.cacheIf { false }
+    outputs.upToDateWhen { false }
     // The throwaway container's password. The CLI only reads passwords from the environment,
     // so the CLI tests pass this variable's name with --password-env.
     // Random, since Testcontainers publishes the container's port on every interface while tests run.
