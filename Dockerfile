@@ -1,6 +1,7 @@
 # WalStream's image, built from source: `docker compose -f deploy/docker-compose.yml --profile demo up`.
 # The build stage compiles with the same JDK the Gradle toolchain asks for; the image only has a JRE.
-# Base images are pinned by digest; bump the tag and the digest together, by hand.
+# Base images are pinned by digest; bump the tag and the digest together, by hand. The runtime stage also takes
+# Ubuntu's pending security fixes, so two builds of one commit can differ in those packages.
 
 FROM eclipse-temurin:25-jdk-noble@sha256:0538ad255ad3893e3598b0b46f0314ae258481d483428c28f0ec3743602ac210 AS build
 WORKDIR /src
