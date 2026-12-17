@@ -9,8 +9,12 @@ COPY . .
 RUN ./gradlew --no-daemon --quiet :walstream-cli:installDist
 
 FROM eclipse-temurin:25-jre-noble@sha256:4d4dcd22a86e89648ddee73ca484ae307df38d26c33a7475fe0b0458d2da2c0e
-# A user of its own, which owns only the directory the file sinks write to.
-RUN useradd --system --uid 10001 --create-home --home-dir /var/lib/walstream walstream
+# Ubuntu's security fixes that the base image does not have yet, then a user of its own, which owns only the
+# directory the file sinks write to.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home --home-dir /var/lib/walstream walstream
 COPY --from=build /src/walstream-cli/build/install/walstream /opt/walstream
 USER walstream
 WORKDIR /var/lib/walstream
