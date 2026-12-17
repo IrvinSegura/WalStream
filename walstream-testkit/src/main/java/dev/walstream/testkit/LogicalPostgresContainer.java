@@ -17,7 +17,7 @@ import org.testcontainers.utility.DockerImageName;
  */
 public final class LogicalPostgresContainer extends PostgreSQLContainer {
 
-    // Pinned by digest, the same as deploy/docker-compose.yml, where Dependabot updates it;
+    // Pinned by digest, the same as deploy/docker-compose.yml;
     // LogicalPostgresContainerTest fails when the two differ.
     public static final String IMAGE =
             "postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";

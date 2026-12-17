@@ -79,7 +79,7 @@ import org.testcontainers.utility.DockerImageName;
 @Timeout(180)
 class NetworkChaosIT {
 
-    // Pinned by digest. Dependabot does not read Java constants: bump the tag and digest by hand.
+    // Pinned by digest: bump the tag and digest together, by hand.
     private static final String TOXIPROXY_IMAGE =
             "ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e";
     // The first two of the ports the Toxiproxy container exposes for proxies.

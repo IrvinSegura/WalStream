@@ -37,7 +37,7 @@ import org.testcontainers.utility.DockerImageName;
 class RedisStreamSinkIT {
 
     private static final Duration AWAIT_TIMEOUT = Duration.ofSeconds(30);
-    // Pinned by digest. Dependabot does not read Java constants: bump the tag and digest by hand.
+    // Pinned by digest: bump the tag and digest together, by hand.
     private static final String REDIS_IMAGE =
             "redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483";
     private static final GenericContainer<?> REDIS =

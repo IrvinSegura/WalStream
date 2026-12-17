@@ -3,7 +3,7 @@
 # The `demo` profile adds WalStream, Prometheus, Grafana (http://127.0.0.1:3000) and a writer:
 #   docker compose -f deploy/docker-compose.yml --profile demo up --build
 # Integration tests use the same image (LogicalPostgresContainer in walstream-testkit). Images are
-# pinned by digest, with the tag kept for people and for Dependabot, which updates both.
+# pinned by digest, with the tag kept for people; bump both together, by hand.
 name: walstream
 
 services:

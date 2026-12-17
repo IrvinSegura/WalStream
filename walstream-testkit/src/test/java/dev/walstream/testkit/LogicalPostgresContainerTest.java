@@ -13,7 +13,7 @@ class LogicalPostgresContainerTest {
 
     @Test
     void testsRunOnTheSamePinnedImageAsTheComposeFile() throws Exception {
-        // Dependabot updates the compose file; this catches the copy here falling behind it.
+        // The compose file and this copy are bumped by hand; this catches the two drifting apart.
         assertThat(Files.readString(COMPOSE_FILE, StandardCharsets.UTF_8))
                 .contains("image: " + LogicalPostgresContainer.IMAGE);
     }
